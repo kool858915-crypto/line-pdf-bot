@@ -8,7 +8,8 @@ dotenv.config();
 // ── 環境変数 ──────────────────────────────────────────
 const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN ?? '';
 const channelSecret = process.env.LINE_CHANNEL_SECRET ?? '';
-const SERPER_API_KEY = process.env.SERPER_API_KEY ?? '';
+// SERPER_API_KEY または GOOGLE_SERPER_API_KEY のいずれかを使用
+const SERPER_API_KEY = process.env.SERPER_API_KEY || process.env.GOOGLE_SERPER_API_KEY || '';
 
 const lineConfig = { channelAccessToken, channelSecret };
 
@@ -55,14 +56,16 @@ async function handleEvent(event: WebhookEvent): Promise<void> {
     console.log(`受信メッセージ: ${userMessage}`);
 
     try {
-        // Serper API で Google 検索（PDF 限定・メーカー OR 検索）
-        const query = `${userMessage} (大光電機 OR 遠藤照明) filetype:pdf`;
-        console.log(`検索クエリ: ${query}`);
+        const searchUrl = 'https://google.serper.dev/search';
+        
+        // 1回目の検索：直接PDFを狙う
+        let query = `${userMessage} 大光電機 OR 遠藤照明 filetype:pdf`;
+        console.log(`検索クエリ1 (PDF): ${query}`);
 
-        const response = await axios.post<{
+        let response = await axios.post<{
             organic?: Array<{ title: string; link: string }>;
         }>(
-            'https://google.serper.dev/search',
+            searchUrl,
             { q: query, gl: 'jp', hl: 'ja' },
             {
                 headers: {
@@ -72,18 +75,35 @@ async function handleEvent(event: WebhookEvent): Promise<void> {
             }
         );
 
-        const results = response.data.organic ?? [];
+        let results = response.data.organic ?? [];
+
+        // 2回目の検索：PDFが見つからなかった場合、通常の製品ページ（仕様書ページ）を探す
+        if (results.length === 0) {
+            query = `${userMessage} 仕様書 OR 図面 (大光電機 OR 遠藤照明)`;
+            console.log(`検索クエリ2 (通常): ${query}`);
+            response = await axios.post(
+                searchUrl,
+                { q: query, gl: 'jp', hl: 'ja' },
+                {
+                    headers: {
+                        'X-API-KEY': SERPER_API_KEY,
+                        'Content-Type': 'application/json',
+                    },
+                }
+            );
+            results = response.data.organic ?? [];
+        }
 
         if (results.length === 0) {
             await client.replyMessage(replyToken, {
                 type: 'text',
-                text: `「${userMessage}」のPDF仕様書は見つかりませんでした。`,
+                text: `「${userMessage}」の仕様書は見つかりませんでした。品番が正しいか確認してください。`,
             });
             return;
         }
 
-        // 上位 3 件を返信
-        let replyText = `【${userMessage}】のPDFが見つかりました：\n\n`;
+        // 上位3件のリンクを作成
+        let replyText = `【${userMessage}】の検索結果です：\n\n`;
         results.slice(0, 3).forEach((result, index) => {
             replyText += `${index + 1}. ${result.title}\n${result.link}\n\n`;
         });
