@@ -1,49 +1,110 @@
 import express, { Request, Response } from 'express';
-import { middleware, MiddlewareConfig } from '@line/bot-sdk';
-import { handleEvent } from './handlers/lineHandler';
+import { Client, middleware, WebhookEvent } from '@line/bot-sdk';
+import axios from 'axios';
 import * as dotenv from 'dotenv';
 
 dotenv.config();
 
+// ── 環境変数 ──────────────────────────────────────────
+const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN ?? '';
+const channelSecret = process.env.LINE_CHANNEL_SECRET ?? '';
+const SERPER_API_KEY = process.env.SERPER_API_KEY ?? '';
+
+const lineConfig = { channelAccessToken, channelSecret };
+
+const client = new Client(lineConfig);
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 10000;
 
-const lineConfig: MiddlewareConfig = {
-    channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN || '',
-    channelSecret: process.env.LINE_CHANNEL_SECRET || '',
-};
-
-// ヘルスチェック用エンドポイント
-app.get('/', (req: Request, res: Response) => {
-    res.send('LINE PDF Search Bot is running.');
+// ── ヘルスチェック ─────────────────────────────────────
+app.get('/', (_req: Request, res: Response) => {
+    res.send('LINE PDF Search Bot (Serper API) is running.');
 });
 
-// LINE Webhook用のエンドポイント
-app.post('/webhook', (req, res, next) => {
-    console.log(`[${new Date().toISOString()}] Incoming request to /webhook`);
-    next();
-}, middleware(lineConfig), (req: Request, res: Response) => {
-    // API仕様上、5秒以内にレスポンスを返さないと再送されるため即座に200 OKを返す
-    res.status(200).end();
+// ── Webhook エンドポイント ─────────────────────────────
+app.post(
+    '/webhook',
+    (req, _res, next) => {
+        console.log(`[${new Date().toISOString()}] Incoming request to /webhook`);
+        next();
+    },
+    middleware(lineConfig),
+    (req: Request, res: Response) => {
+        // LINE 仕様: 5 秒以内に 200 を返す
+        res.status(200).end();
 
-    try {
-        const events = req.body.events;
-        console.log(`Received webhook with ${events.length} events`);
+        const events: WebhookEvent[] = req.body.events;
+        console.log(`Received webhook with ${events.length} event(s)`);
 
-        // メッセージ処理自体は非同期にバックグラウンドで実行
-        events.forEach((event: any) => {
-            handleEvent(event).catch(err => {
-                console.error('Error in background event handler:', err);
+        events.forEach((event) => {
+            handleEvent(event).catch((err) => {
+                console.error('バックグラウンド処理エラー:', err);
             });
         });
-    } catch (err) {
-        console.error('Webhook error:', err);
     }
-});
+);
 
+// ── イベントハンドラ ───────────────────────────────────
+async function handleEvent(event: WebhookEvent): Promise<void> {
+    if (event.type !== 'message' || event.message.type !== 'text') {
+        return;
+    }
+
+    const replyToken = event.replyToken;
+    const userMessage = event.message.text.trim();
+    console.log(`受信メッセージ: ${userMessage}`);
+
+    try {
+        // Serper API で Google 検索（PDF 限定・メーカー OR 検索）
+        const query = `${userMessage} (大光電機 OR 遠藤照明) filetype:pdf`;
+        console.log(`検索クエリ: ${query}`);
+
+        const response = await axios.post<{
+            organic?: Array<{ title: string; link: string }>;
+        }>(
+            'https://google.serper.dev/search',
+            { q: query, gl: 'jp', hl: 'ja' },
+            {
+                headers: {
+                    'X-API-KEY': SERPER_API_KEY,
+                    'Content-Type': 'application/json',
+                },
+            }
+        );
+
+        const results = response.data.organic ?? [];
+
+        if (results.length === 0) {
+            await client.replyMessage(replyToken, {
+                type: 'text',
+                text: `「${userMessage}」のPDF仕様書は見つかりませんでした。`,
+            });
+            return;
+        }
+
+        // 上位 3 件を返信
+        let replyText = `【${userMessage}】のPDFが見つかりました：\n\n`;
+        results.slice(0, 3).forEach((result, index) => {
+            replyText += `${index + 1}. ${result.title}\n${result.link}\n\n`;
+        });
+
+        await client.replyMessage(replyToken, {
+            type: 'text',
+            text: replyText.trim(),
+        });
+
+    } catch (error) {
+        console.error('検索APIエラー:', error);
+        await client.replyMessage(replyToken, {
+            type: 'text',
+            text: '検索中にエラーが発生しました。しばらくしてから再度お試しください。',
+        });
+    }
+}
+
+// ── サーバー起動 ───────────────────────────────────────
 app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
-    console.log(`[Startup Check] LINE_CHANNEL_ACCESS_TOKEN loaded: ${!!process.env.LINE_CHANNEL_ACCESS_TOKEN}`);
-    console.log(`[Startup Check] GOOGLE_API_KEY loaded: ${!!process.env.GOOGLE_API_KEY}`);
-    console.log(`[Startup Check] Listening on port: ${PORT}`);
+    console.log(`[Startup] LINE_CHANNEL_ACCESS_TOKEN: ${!!channelAccessToken}`);
+    console.log(`[Startup] SERPER_API_KEY: ${!!SERPER_API_KEY}`);
 });
