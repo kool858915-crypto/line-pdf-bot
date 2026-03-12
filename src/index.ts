@@ -59,7 +59,7 @@ async function handleEvent(event: WebhookEvent): Promise<void> {
         const searchUrl = 'https://google.serper.dev/search';
         
         // 1回目の検索：直接PDFを狙う
-        let query = `${userMessage} 大光電機 OR 遠藤照明 filetype:pdf`;
+        let query = `${userMessage} filetype:pdf`;
         console.log(`検索クエリ1 (PDF): ${query}`);
 
         let response = await axios.post<{
@@ -79,7 +79,7 @@ async function handleEvent(event: WebhookEvent): Promise<void> {
 
         // 2回目の検索：PDFが見つからなかった場合、通常の製品ページ（仕様書ページ）を探す
         if (results.length === 0) {
-            query = `${userMessage} 仕様書 OR 図面 (大光電機 OR 遠藤照明)`;
+            query = `${userMessage} 仕様書 OR 図面`;
             console.log(`検索クエリ2 (通常): ${query}`);
             response = await axios.post(
                 searchUrl,
